@@ -82,6 +82,13 @@
     if (node.type === "TEXT") {
       summary.characters = node.characters;
       summary.hasMissingFont = node.hasMissingFont;
+      summary.textAlignHorizontal = node.textAlignHorizontal;
+      summary.textAlignVertical = node.textAlignVertical;
+      summary.textAutoResize = node.textAutoResize;
+      summary.paragraphSpacing = node.paragraphSpacing;
+      if (Array.isArray(node.textStyles) && node.textStyles.length > 0) {
+        summary.textStyles = toCompactTextStyles(node.textStyles);
+      }
     }
     if ("children" in node) {
       summary.childCount = node.children.length;
@@ -104,7 +111,7 @@
     };
   }
   function toCompactTextSublayer(node) {
-    return {
+    const result = {
       id: node.id,
       type: "TEXT_SUBLAYER",
       characters: node.characters,
@@ -114,6 +121,52 @@
       textAutoResize: node.textAutoResize,
       paragraphSpacing: node.paragraphSpacing
     };
+    if (Array.isArray(node.textStyles) && node.textStyles.length > 0) {
+      result.textStyles = toCompactTextStyles(node.textStyles);
+    }
+    return result;
+  }
+  function toCompactTextStyles(textStyles) {
+    return textStyles.map((seg) => {
+      const style = seg.textStyle;
+      const item = {
+        start: seg.start,
+        end: seg.end
+      };
+      if (seg.textStyleId) {
+        item.textStyleId = seg.textStyleId;
+      }
+      if (style) {
+        if (style.fontName && typeof style.fontName === "object") {
+          item.fontName = style.fontName;
+        }
+        if (style.localizedFontName && typeof style.localizedFontName === "object") {
+          item.localizedFontName = style.localizedFontName;
+        }
+        if (typeof style.fontSize === "number") {
+          item.fontSize = style.fontSize;
+        }
+        if (typeof style.fontWeight === "number") {
+          item.fontWeight = style.fontWeight;
+        }
+        if (style.letterSpacing && typeof style.letterSpacing === "object") {
+          item.letterSpacing = style.letterSpacing;
+        }
+        if (style.lineHeight && typeof style.lineHeight === "object") {
+          item.lineHeight = style.lineHeight;
+        }
+        if (typeof style.lineHeightByPx === "number") {
+          item.lineHeightByPx = style.lineHeightByPx;
+        }
+        if (style.textDecoration !== void 0 && typeof style.textDecoration !== "symbol") {
+          item.textDecoration = style.textDecoration;
+        }
+        if (style.textCase !== void 0 && typeof style.textCase !== "symbol") {
+          item.textCase = style.textCase;
+        }
+      }
+      return item;
+    });
   }
   function getParentId(node) {
     var _a, _b;
@@ -1940,6 +1993,450 @@
   ];
   var nodeOperationHandlers = handlersFromCommands(nodeOperationCommands);
 
+  // src/plugin/api/node/inspect.ts
+  var DEFAULT_MAX_DEPTH = 10;
+  var NodeInspectTreeHandler = class extends ApiHandler {
+    constructor() {
+      super("node.inspectTree");
+    }
+    async call(params) {
+      var _a, _b;
+      const page = mg.document.currentPage;
+      const pageName = readString(page, "name", "\u672A\u547D\u540D\u9875\u9762");
+      const maxDepth = typeof (params == null ? void 0 : params.maxDepth) === "number" && Number.isFinite(params.maxDepth) ? Math.max(0, Math.min(20, Math.floor(params.maxDepth))) : DEFAULT_MAX_DEPTH;
+      const includeHidden = (_a = params == null ? void 0 : params.includeHidden) != null ? _a : true;
+      const includeScreenshot = (_b = params == null ? void 0 : params.includeScreenshot) != null ? _b : false;
+      const targets = [];
+      if (params == null ? void 0 : params.id) {
+        const node = mg.getNodeById(params.id);
+        if (!node) {
+          throw new Error(`Scene node not found: ${params.id}`);
+        }
+        targets.push(node);
+      } else {
+        const selection = page.selection;
+        if (!selection || selection.length === 0) {
+          throw new Error("No node selected and no params.id provided.");
+        }
+        targets.push(...selection);
+      }
+      const nodes = targets.map((target) => extractInspectNode(target, 0, 0, 0, maxDepth, includeHidden)).filter((item) => item !== null);
+      const result = {
+        pageName,
+        totalNodes: countNodes(nodes),
+        nodes
+      };
+      if (includeScreenshot) {
+        const screenshots = await Promise.all(
+          targets.map(async (target) => {
+            if (!("exportAsync" in target) || typeof target.exportAsync !== "function") {
+              return null;
+            }
+            try {
+              const bytes = await target.exportAsync({
+                format: "PNG",
+                constraint: { type: "SCALE", value: 1 }
+              });
+              const serialized = serializeExportResult(bytes);
+              if (typeof serialized === "string") {
+                return null;
+              }
+              return {
+                id: target.id,
+                name: target.name || "\u672A\u547D\u540D",
+                mimeType: "image/png",
+                byteLength: serialized.byteLength,
+                encoding: "base64",
+                data: serialized.data
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+        result.screenshots = screenshots.filter(
+          (item) => item !== null
+        );
+      }
+      return result;
+    }
+  };
+  var nodeInspectTreeHandler = new NodeInspectTreeHandler();
+  function countNodes(nodes) {
+    let count = 0;
+    for (const node of nodes) {
+      count += 1;
+      if (node.children) {
+        count += countNodes(node.children);
+      }
+    }
+    return count;
+  }
+  function extractInspectNode(node, parentAbsX, parentAbsY, depth, maxDepth, includeHidden) {
+    var _a, _b;
+    const isVisible = readProp(node, "isVisible", true);
+    if (!includeHidden && isVisible === false) {
+      return null;
+    }
+    const rawX = readNumber(node, "x", 0);
+    const rawY = readNumber(node, "y", 0);
+    const width = readNumber(node, "width", 0);
+    const height = readNumber(node, "height", 0);
+    const absX = parentAbsX + rawX;
+    const absY = parentAbsY + rawY;
+    const result = {
+      id: node.id,
+      name: node.name || "\u672A\u547D\u540D",
+      type: node.type,
+      parentId: (_b = (_a = node.parent) == null ? void 0 : _a.id) != null ? _b : null,
+      layout: {
+        x: Math.round(rawX),
+        y: Math.round(rawY),
+        absoluteX: Math.round(absX),
+        absoluteY: Math.round(absY),
+        width: Math.round(width),
+        height: Math.round(height)
+      }
+    };
+    if (isVisible === false) {
+      result.visible = false;
+    }
+    const opacity = readProp(node, "opacity", 1);
+    if (typeof opacity === "number" && opacity !== 1) {
+      result.opacity = round2(opacity);
+    }
+    const rotation = readProp(node, "rotation", 0);
+    if (typeof rotation === "number" && rotation !== 0) {
+      result.rotation = round2(rotation);
+    }
+    const blendMode = readProp(node, "blendMode", "NORMAL");
+    if (blendMode && blendMode !== "NORMAL") {
+      result.blendMode = blendMode;
+    }
+    const clipsContent = readProp(node, "clipsContent", void 0);
+    if (typeof clipsContent === "boolean") {
+      result.clipsContent = clipsContent;
+    }
+    const fills = extractPaints(readProp(node, "fills", []), width, height);
+    if (fills.length > 0) {
+      result.fills = fills;
+    }
+    const strokePaints = extractPaints(readProp(node, "strokes", []), width, height);
+    if (strokePaints.length > 0) {
+      const dashesRaw = readProp(node, "strokeDashes", []);
+      const dashes = Array.isArray(dashesRaw) ? dashesRaw.filter((v) => typeof v === "number") : [];
+      result.strokes = {
+        paints: strokePaints,
+        weight: readNumber(node, "strokeWeight", 0),
+        align: readString(node, "strokeAlign", "INSIDE"),
+        ...dashes.length > 0 ? { dashes } : {}
+      };
+    }
+    const borderRadius = extractBorderRadius(node);
+    if (borderRadius !== void 0) {
+      result.borderRadius = borderRadius;
+    }
+    const effects = extractEffects(readProp(node, "effects", []));
+    if (effects.length > 0) {
+      result.effects = effects;
+    }
+    const flexMode = readString(node, "flexMode", "NONE");
+    if (flexMode && flexMode !== "NONE") {
+      result.autoLayout = extractAutoLayout(node, flexMode);
+    }
+    const constraints = readProp(node, "constraints", null);
+    if (constraints && typeof constraints === "object") {
+      result.constraints = {
+        horizontal: readString(constraints, "horizontal", ""),
+        vertical: readString(constraints, "vertical", "")
+      };
+    }
+    if (node.type === "TEXT") {
+      result.characters = node.characters;
+      result.hasMissingFont = node.hasMissingFont;
+      result.textAlignHorizontal = node.textAlignHorizontal;
+      result.textAlignVertical = node.textAlignVertical;
+      result.textAutoResize = node.textAutoResize;
+      result.paragraphSpacing = node.paragraphSpacing;
+      if (Array.isArray(node.textStyles) && node.textStyles.length > 0) {
+        result.textStyles = toCompactTextStyles(node.textStyles);
+      }
+    }
+    if ("children" in node && Array.isArray(node.children) && node.children.length > 0) {
+      if (depth < maxDepth) {
+        const children = node.children.map(
+          (child) => extractInspectNode(child, absX, absY, depth + 1, maxDepth, includeHidden)
+        ).filter((item) => item !== null);
+        if (children.length > 0) {
+          result.children = children;
+        }
+      } else {
+        result.truncatedChildCount = node.children.length;
+      }
+    }
+    return result;
+  }
+  function extractPaints(raw, width, height) {
+    if (!Array.isArray(raw) || isMixed(raw)) {
+      return [];
+    }
+    const paints = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const paint = item;
+      if (readProp(paint, "visible", true) === false) {
+        continue;
+      }
+      const type = readString(paint, "type", "SOLID");
+      const entry = { type };
+      if (type === "SOLID") {
+        const colorObj = readProp(paint, "color", null);
+        const opacityRaw = readProp(paint, "opacity", void 0);
+        const alpha = opacityRaw !== void 0 ? opacityRaw : readNumber(colorObj, "a", 1);
+        entry.color = formatRgba(colorObj, alpha);
+        entry.hex = formatHex(colorObj);
+        if (alpha !== 1) {
+          entry.opacity = round2(alpha);
+        }
+      } else if (type === "GRADIENT_LINEAR" || type === "GRADIENT_RADIAL" || type === "GRADIENT_ANGULAR" || type === "GRADIENT_DIAMOND") {
+        entry.gradientType = type.replace("GRADIENT_", "").toLowerCase();
+        const stopsRaw = readProp(paint, "gradientStops", []);
+        if (Array.isArray(stopsRaw)) {
+          entry.stops = stopsRaw.map((stopItem) => {
+            const stop = stopItem != null ? stopItem : {};
+            const colorObj = readProp(stop, "color", null);
+            const pos = Math.trunc(round2(readNumber(stop, "position", 0) * 100));
+            return {
+              position: `${pos}%`,
+              color: formatRgba(colorObj, readNumber(colorObj, "a", 1))
+            };
+          });
+        }
+        entry.cssGradient = formatCssGradient(paint, width, height);
+      } else if (type === "IMAGE") {
+        entry.scaleMode = readString(paint, "scaleMode", "");
+        const imageRef = readString(paint, "imageRef", "");
+        if (imageRef) {
+          entry.imageRef = imageRef;
+        }
+      }
+      paints.push(entry);
+    }
+    return paints;
+  }
+  function formatCssGradient(paint, width, height) {
+    var _a, _b;
+    const type = readString(paint, "type", "");
+    const handles = readProp(paint, "gradientHandlePositions", []);
+    const stopsRaw = readProp(paint, "gradientStops", []);
+    const stopsList = Array.isArray(stopsRaw) ? stopsRaw : [];
+    if (type === "GRADIENT_LINEAR" && Array.isArray(handles) && handles.length >= 2) {
+      const p0 = (_a = handles[0]) != null ? _a : {};
+      const p1 = (_b = handles[1]) != null ? _b : {};
+      const w = Math.max(1, width);
+      const h = Math.max(1, height);
+      const dx = (readNumber(p1, "x", 0) - readNumber(p0, "x", 0)) * w;
+      const dy = (readNumber(p1, "y", 0) - readNumber(p0, "y", 0)) * h;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) {
+        let angle = Math.atan2(dx, -dy) * (180 / Math.PI);
+        if (angle < 0) {
+          angle += 360;
+        }
+        const ux = dx / len;
+        const uy = dy / len;
+        const span = Math.abs(w * ux) + Math.abs(h * uy);
+        if (span > 0) {
+          const cx = w / 2 - ux * span / 2;
+          const cy = h / 2 - uy * span / 2;
+          const rx = readNumber(p1, "x", 0) - readNumber(p0, "x", 0);
+          const ry = readNumber(p1, "y", 0) - readNumber(p0, "y", 0);
+          const formattedStops = stopsList.map((stopItem) => {
+            const stop = stopItem != null ? stopItem : {};
+            const pos = readNumber(stop, "position", 0);
+            const sx = (readNumber(p0, "x", 0) + rx * pos) * w;
+            const sy = (readNumber(p0, "y", 0) + ry * pos) * h;
+            const proj = ((sx - cx) * ux + (sy - cy) * uy) / span;
+            const colorObj = readProp(stop, "color", null);
+            return `${formatHexWithAlpha(colorObj)} ${Math.trunc(round2(proj * 100))}%`;
+          }).join(", ");
+          return `linear-gradient(${Math.round(angle)}deg, ${formattedStops})`;
+        }
+      }
+    }
+    const fallbackStops = stopsList.map((stopItem) => {
+      const stop = stopItem != null ? stopItem : {};
+      const colorObj = readProp(stop, "color", null);
+      const pos = Math.trunc(round2(readNumber(stop, "position", 0) * 100));
+      return `${formatHexWithAlpha(colorObj)} ${pos}%`;
+    }).join(", ");
+    return type === "GRADIENT_RADIAL" ? `radial-gradient(circle, ${fallbackStops})` : `linear-gradient(to bottom, ${fallbackStops})`;
+  }
+  function extractEffects(raw) {
+    if (!Array.isArray(raw) || isMixed(raw)) {
+      return [];
+    }
+    const effects = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const effect = item;
+      if (readProp(effect, "visible", true) === false) {
+        continue;
+      }
+      const type = readString(effect, "type", "");
+      const entry = { type };
+      if (type === "DROP_SHADOW" || type === "INNER_SHADOW") {
+        const colorObj = readProp(effect, "color", null);
+        const offset = readProp(effect, "offset", null);
+        entry.color = formatRgba(colorObj, readNumber(colorObj, "a", 1));
+        entry.offsetX = readNumber(offset, "x", 0);
+        entry.offsetY = readNumber(offset, "y", 0);
+        entry.blur = readNumber(effect, "radius", 0);
+        entry.spread = readNumber(effect, "spread", 0);
+        const inset = type === "INNER_SHADOW" ? "inset " : "";
+        entry.css = `${inset}${entry.offsetX}px ${entry.offsetY}px ${entry.blur}px ${entry.spread}px ${entry.color}`;
+      } else if (type === "LAYER_BLUR" || type === "BACKGROUND_BLUR") {
+        entry.blur = readNumber(effect, "radius", 0);
+        entry.css = `blur(${entry.blur}px)`;
+      }
+      effects.push(entry);
+    }
+    return effects;
+  }
+  function extractBorderRadius(node) {
+    const uniform = readProp(node, "cornerRadius", null);
+    if (typeof uniform === "number") {
+      return uniform > 0 ? uniform : void 0;
+    }
+    const topLeft = readNumber(node, "topLeftRadius", 0);
+    const topRight = readNumber(node, "topRightRadius", 0);
+    const bottomRight = readNumber(node, "bottomRightRadius", 0);
+    const bottomLeft = readNumber(node, "bottomLeftRadius", 0);
+    if (topLeft || topRight || bottomRight || bottomLeft) {
+      return { topLeft, topRight, bottomRight, bottomLeft };
+    }
+    return void 0;
+  }
+  function extractAutoLayout(node, direction) {
+    var _a, _b;
+    const justifyMap = {
+      FLEX_START: "flex-start",
+      FLEX_END: "flex-end",
+      CENTER: "center",
+      SPACING_BETWEEN: "space-between"
+    };
+    const alignMap = {
+      FLEX_START: "flex-start",
+      FLEX_END: "flex-end",
+      CENTER: "center",
+      STRETCH: "stretch"
+    };
+    const flexDirection = direction === "HORIZONTAL" ? "row" : "column";
+    const gap = readNumber(node, "itemSpacing", 0);
+    const padding = {
+      top: readNumber(node, "paddingTop", 0),
+      right: readNumber(node, "paddingRight", 0),
+      bottom: readNumber(node, "paddingBottom", 0),
+      left: readNumber(node, "paddingLeft", 0)
+    };
+    const justifyContent = (_a = justifyMap[readString(node, "mainAxisAlignItems", "FLEX_START")]) != null ? _a : "flex-start";
+    const alignItems = (_b = alignMap[readString(node, "crossAxisAlignItems", "FLEX_START")]) != null ? _b : "flex-start";
+    const rawWrap = readString(node, "flexWrap", "");
+    let cssSnippet = `display: flex; flex-direction: ${flexDirection}; justify-content: ${justifyContent}; align-items: ${alignItems}`;
+    if (gap > 0) {
+      cssSnippet += `; gap: ${gap}px`;
+    }
+    if (padding.top || padding.right || padding.bottom || padding.left) {
+      cssSnippet += `; padding: ${padding.top}px ${padding.right}px ${padding.bottom}px ${padding.left}px`;
+    }
+    return {
+      direction,
+      flexDirection,
+      gap,
+      padding,
+      justifyContent,
+      alignItems,
+      ...rawWrap ? { flexWrap: rawWrap === "WRAP" ? "wrap" : "nowrap" } : {},
+      cssSnippet
+    };
+  }
+  function isMixed(value) {
+    if (value === null || value === void 0) {
+      return false;
+    }
+    if (typeof value === "symbol") {
+      return true;
+    }
+    try {
+      return value === mg.mixed;
+    } catch {
+      return false;
+    }
+  }
+  function readProp(target, key, fallback) {
+    if (!target) {
+      return fallback;
+    }
+    try {
+      const val = target[key];
+      if (isMixed(val) || val === null || val === void 0) {
+        return fallback;
+      }
+      return val;
+    } catch {
+      return fallback;
+    }
+  }
+  function readNumber(target, key, fallback) {
+    const val = readProp(target, key, fallback);
+    return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+  }
+  function readString(target, key, fallback) {
+    const val = readProp(target, key, fallback);
+    return typeof val === "string" ? val : fallback;
+  }
+  function round2(value) {
+    return Math.round(value * 100) / 100;
+  }
+  function formatHex(color) {
+    if (!color || isMixed(color)) {
+      return "#000000";
+    }
+    const r = Math.round(readNumber(color, "r", 0) * 255);
+    const g = Math.round(readNumber(color, "g", 0) * 255);
+    const b = Math.round(readNumber(color, "b", 0) * 255);
+    return "#" + [r, g, b].map((channel) => Math.max(0, Math.min(255, channel)).toString(16).padStart(2, "0")).join("");
+  }
+  function formatRgba(color, alpha) {
+    if (!color || isMixed(color)) {
+      return "transparent";
+    }
+    const a = alpha !== void 0 ? alpha : readNumber(color, "a", 1);
+    if (a >= 1) {
+      return formatHex(color);
+    }
+    const r = Math.round(readNumber(color, "r", 0) * 255);
+    const g = Math.round(readNumber(color, "g", 0) * 255);
+    const b = Math.round(readNumber(color, "b", 0) * 255);
+    return `rgba(${r}, ${g}, ${b}, ${round2(a)})`;
+  }
+  function formatHexWithAlpha(color) {
+    if (!color || isMixed(color)) {
+      return "transparent";
+    }
+    const hex = formatHex(color);
+    const a = readNumber(color, "a", 1);
+    if (a >= 1) {
+      return hex;
+    }
+    const alphaHex = Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, "0");
+    return `${hex}${alphaHex}`;
+  }
+
   // src/plugin/api/node/page.ts
   var PageApiHandler = class extends ApiHandler {
     constructor() {
@@ -2009,6 +2506,7 @@
     }
     registerApiHandler(pageApiHandler);
     registerApiHandler(nodeSummaryHandler);
+    registerApiHandler(nodeInspectTreeHandler);
     for (const handler of nodeOperationHandlers) {
       registerApiHandler(handler);
     }

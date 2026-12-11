@@ -20,6 +20,26 @@ export type CompactNode = {
   bgColor?: RGBA;
   characters?: string;
   hasMissingFont?: boolean;
+  textAlignHorizontal?: TextNode["textAlignHorizontal"];
+  textAlignVertical?: TextNode["textAlignVertical"];
+  textAutoResize?: TextNode["textAutoResize"];
+  paragraphSpacing?: number;
+  textStyles?: CompactTextStyleSegment[];
+};
+
+export type CompactTextStyleSegment = {
+  start: number;
+  end: number;
+  textStyleId?: string;
+  fontName?: FontName;
+  localizedFontName?: FontName;
+  fontSize?: number;
+  fontWeight?: number;
+  letterSpacing?: LetterSpacing;
+  lineHeight?: LineHeight;
+  lineHeightByPx?: number;
+  textDecoration?: TextDecoration;
+  textCase?: TextCase;
 };
 
 export type CompactStyle = {
@@ -42,6 +62,7 @@ export type CompactTextSublayer = {
   textAlignVertical: TextSublayerNode["textAlignVertical"];
   textAutoResize: TextSublayerNode["textAutoResize"];
   paragraphSpacing: number;
+  textStyles?: CompactTextStyleSegment[];
 };
 
 type CompactableStyle =
@@ -111,6 +132,13 @@ export function toCompactNode(
   if (node.type === "TEXT") {
     summary.characters = node.characters;
     summary.hasMissingFont = node.hasMissingFont;
+    summary.textAlignHorizontal = node.textAlignHorizontal;
+    summary.textAlignVertical = node.textAlignVertical;
+    summary.textAutoResize = node.textAutoResize;
+    summary.paragraphSpacing = node.paragraphSpacing;
+    if (Array.isArray(node.textStyles) && node.textStyles.length > 0) {
+      summary.textStyles = toCompactTextStyles(node.textStyles);
+    }
   }
   if ("children" in node) {
     summary.childCount = node.children.length;
@@ -136,7 +164,7 @@ export function toCompactStyle(style: CompactableStyle): CompactStyle {
 }
 
 export function toCompactTextSublayer(node: TextSublayerNode): CompactTextSublayer {
-  return {
+  const result: CompactTextSublayer = {
     id: node.id,
     type: "TEXT_SUBLAYER",
     characters: node.characters,
@@ -146,6 +174,59 @@ export function toCompactTextSublayer(node: TextSublayerNode): CompactTextSublay
     textAutoResize: node.textAutoResize,
     paragraphSpacing: node.paragraphSpacing,
   };
+
+  if (Array.isArray(node.textStyles) && node.textStyles.length > 0) {
+    result.textStyles = toCompactTextStyles(node.textStyles);
+  }
+
+  return result;
+}
+
+export function toCompactTextStyles(
+  textStyles: ReadonlyArray<TextSegStyle>,
+): CompactTextStyleSegment[] {
+  return textStyles.map((seg) => {
+    const style = seg.textStyle;
+    const item: CompactTextStyleSegment = {
+      start: seg.start,
+      end: seg.end,
+    };
+
+    if (seg.textStyleId) {
+      item.textStyleId = seg.textStyleId;
+    }
+    if (style) {
+      if (style.fontName && typeof style.fontName === "object") {
+        item.fontName = style.fontName;
+      }
+      if (style.localizedFontName && typeof style.localizedFontName === "object") {
+        item.localizedFontName = style.localizedFontName;
+      }
+      if (typeof style.fontSize === "number") {
+        item.fontSize = style.fontSize;
+      }
+      if (typeof style.fontWeight === "number") {
+        item.fontWeight = style.fontWeight;
+      }
+      if (style.letterSpacing && typeof style.letterSpacing === "object") {
+        item.letterSpacing = style.letterSpacing;
+      }
+      if (style.lineHeight && typeof style.lineHeight === "object") {
+        item.lineHeight = style.lineHeight;
+      }
+      if (typeof style.lineHeightByPx === "number") {
+        item.lineHeightByPx = style.lineHeightByPx;
+      }
+      if (style.textDecoration !== undefined && typeof style.textDecoration !== "symbol") {
+        item.textDecoration = style.textDecoration;
+      }
+      if (style.textCase !== undefined && typeof style.textCase !== "symbol") {
+        item.textCase = style.textCase;
+      }
+    }
+
+    return item;
+  });
 }
 
 function getParentId(node: PageNode | SceneNode): string | null {

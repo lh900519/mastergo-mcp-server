@@ -5,6 +5,7 @@ import { basicMgApiHandlers } from "./mg/basic";
 import { codegenApiHandlers } from "./mg/codegen";
 import { documentHandler } from "./mg/document";
 import { nodeOperationHandlers } from "./node/operations/index";
+import { nodeInspectTreeHandler } from "./node/inspect";
 import { pageApiHandler } from "./node/page";
 import { nodeSummaryHandler } from "./node/summary";
 
@@ -20,6 +21,7 @@ export const registerApis = () => {
   }
   registerApiHandler(pageApiHandler);
   registerApiHandler(nodeSummaryHandler);
+  registerApiHandler(nodeInspectTreeHandler);
   for (const handler of nodeOperationHandlers) {
     registerApiHandler(handler);
   }
