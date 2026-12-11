@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 
 import type { ServerConfig } from "./config.js";
+import { isTokenMatch } from "./token-auth.js";
 import type {
   BridgeHelloMessage,
   BridgeMessage,
@@ -258,7 +259,7 @@ export class MasterGoBridgeServer {
       return true;
     }
 
-    return url.searchParams.get("token") === this.config.bridgeToken;
+    return isTokenMatch(url.searchParams.get("token"), this.config.bridgeToken);
   }
 }
 

@@ -8,6 +8,7 @@ export type ServerConfig = {
   httpHost: string;
   httpPort: number;
   mcpPath: string;
+  mcpHttpToken?: string;
   bridgePath: string;
   bridgeToken?: string;
   bridgeRequestTimeoutMs: number;
@@ -26,12 +27,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     "MASTERGO_BRIDGE_REQUEST_TIMEOUT_MS",
   );
   const bridgeToken = env.MASTERGO_BRIDGE_TOKEN?.trim() || undefined;
+  const mcpHttpToken = env.MCP_HTTP_TOKEN?.trim() || undefined;
   const publicHost = toPublicHost(httpHost);
 
   return {
     httpHost,
     httpPort,
     mcpPath,
+    mcpHttpToken,
     bridgePath,
     bridgeToken,
     bridgeRequestTimeoutMs,

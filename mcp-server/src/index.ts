@@ -9,6 +9,7 @@ import { z } from "zod";
 import { MasterGoBridgeServer } from "./bridge-server.js";
 import { loadConfig, type ServerConfig } from "./config.js";
 import { createMasterGoApiRegistry } from "./mastergo-api/register-apis.js";
+import { isTokenMatch } from "./token-auth.js";
 
 const config = loadConfig();
 const bridgeServer = new MasterGoBridgeServer(config);
@@ -21,8 +22,12 @@ function createMcpServer(): McpServer {
       version: "0.1.0",
     },
     {
-      instructions:
+      instructions: [
         "Receive MCP requests over Streamable HTTP and forward MasterGo API calls to mastergo-api-bridge over WebSocket.",
+        "For design inspection or UI-to-code tasks, prefer calling mastergo_inspect_selection first (set includeScreenshot: true when visual reference is helpful).",
+        "Use the precomputed fields from mastergo_inspect_selection directly: layout (x, y, absoluteX, absoluteY, width, height), autoLayout.cssSnippet, fills[].cssGradient, strokes, borderRadius, effects[].css, and textStyles (fontName, fontSize, fontWeight, lineHeight, letterSpacing).",
+        "For editing or creating design nodes, discover methods via mastergo_api_categories -> mastergo_api_list -> mastergo_api_scheme -> mastergo_api_call.",
+      ].join(" "),
     },
   );
 
@@ -146,6 +151,63 @@ function createMcpServer(): McpServer {
     },
   );
 
+  server.registerTool(
+    "mastergo_inspect_selection",
+    {
+      title: "Inspect selection or node tree",
+      description:
+        "Shortcut tool for design-to-code: recursively inspect the current MasterGo selection (or a specific node id) with full layout, fills, strokes, borderRadius, effects, autoLayout, textStyles, and optional 1x PNG screenshots in one call.",
+      inputSchema: {
+        id: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional scene node id. Omit to inspect the current selection."),
+        maxDepth: z
+          .number()
+          .int()
+          .min(0)
+          .max(20)
+          .optional()
+          .describe("Maximum child recursion depth (0-20, default 10)."),
+        includeHidden: z
+          .boolean()
+          .optional()
+          .describe("Include hidden nodes (isVisible === false). Default true."),
+        includeScreenshot: z
+          .boolean()
+          .optional()
+          .describe("Export 1x PNG base64 screenshots for root nodes. Default false."),
+      },
+    },
+    async ({ id, maxDepth, includeHidden, includeScreenshot }) => {
+      try {
+        const params: Record<string, unknown> = {};
+        if (id !== undefined) params.id = id;
+        if (maxDepth !== undefined) params.maxDepth = maxDepth;
+        if (includeHidden !== undefined) params.includeHidden = includeHidden;
+        if (includeScreenshot !== undefined) params.includeScreenshot = includeScreenshot;
+
+        const result = await apiRegistry.invoke("node.inspectTree", params, bridgeServer);
+
+        return jsonResult(result, result.data.code !== 0);
+      } catch (error) {
+        return jsonResult(
+          {
+            id: "",
+            type: "response",
+            data: {
+              code: -1,
+              res: null,
+              errorMsg: error instanceof Error ? error.message : String(error),
+            },
+          },
+          true,
+        );
+      }
+    },
+  );
+
   return server;
 }
 
@@ -220,6 +282,25 @@ async function handleHttpRequest(
     return;
   }
 
+  if (!isMcpAuthorized(req, config.mcpHttpToken)) {
+    writeJson(
+      res,
+      401,
+      {
+        jsonrpc: "2.0",
+        error: {
+          code: -32001,
+          message: "Unauthorized",
+        },
+        id: null,
+      },
+      {
+        "WWW-Authenticate": "Bearer",
+      },
+    );
+    return;
+  }
+
   if (req.method !== "POST") {
     writeJson(
       res,
@@ -287,11 +368,43 @@ function parseRequestUrl(req: IncomingMessage, serverConfig: ServerConfig): URL 
   return new URL(req.url ?? "/", `http://${host}`);
 }
 
+function isMcpAuthorized(req: IncomingMessage, expectedToken?: string): boolean {
+  if (!expectedToken) {
+    return true;
+  }
+
+  const rawHeader = req.headers.authorization;
+  if (typeof rawHeader !== "string") {
+    return false;
+  }
+
+  const match = rawHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return false;
+  }
+
+  return isTokenMatch(match[1].trim(), expectedToken);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+let isShuttingDown = false;
+
 async function shutdown(): Promise<void> {
+  if (isShuttingDown) {
+    process.exit(130);
+  }
+  isShuttingDown = true;
+
+  const forceExitTimer = setTimeout(() => {
+    process.exit(0);
+  }, 1500);
+  forceExitTimer.unref();
+
+  await bridgeServer.close();
+
   await new Promise<void>((resolve, reject) => {
     httpServer.close((error) => {
       if (error) {
@@ -301,8 +414,8 @@ async function shutdown(): Promise<void> {
 
       resolve();
     });
+    httpServer.closeAllConnections?.();
   });
 
-  await bridgeServer.close();
   process.exit(0);
 }
